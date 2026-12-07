@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+
+# Personal financial statements and exported CSVs
+*.pdf
+*.csv
+Sonia/
+pdfs/
+
+# OS files
+Thumbs.db
+.DS_Store
