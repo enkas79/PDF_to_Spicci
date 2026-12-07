@@ -71,11 +71,11 @@ def _make_mock_reader(pages_text: List[str]) -> MagicMock:
 
 
 class TestStatementParser(unittest.TestCase):
-    def test_version_is_0_4_0_and_fallback(self) -> None:
-        self.assertEqual(__version__, "0.4.0")
-        self.assertEqual((PROJECT_ROOT / "version.txt").read_text(encoding="utf-8").strip(), "0.4.0")
+    def test_version_is_0_5_0_and_fallback(self) -> None:
+        self.assertEqual(__version__, "0.5.0")
+        self.assertEqual((PROJECT_ROOT / "version.txt").read_text(encoding="utf-8").strip(), "0.5.0")
         with patch.object(statement_parser, "VERSION_FILE", PROJECT_ROOT / "missing_version.txt"):
-            self.assertEqual(load_version(), "0.4.0")
+            self.assertEqual(load_version(), "0.5.0")
 
     def test_detect_provider(self) -> None:
         self.assertEqual(detect_provider("BANCO BILBAO VIZCAYA ARGENTARIA\nEstratto conto trimestrale"), "BBVA")
@@ -491,6 +491,95 @@ class TestStatementParser(unittest.TestCase):
                 skip_duplicates=False,
             )
             self.assertEqual(written_no_dedup, 3)
+
+    def test_default_csv_excludes_initial_balance_while_validating_batch(self) -> None:
+        bbva_pages = [
+            "\n".join(
+                [
+                    "Estratto conto trimestrale",
+                    "Periodo di riferimento 01/10/2026 - 31/12/2026",
+                    "Saldo inizio trimestre: 100,00 EUR",
+                    "Data contabile valuta Causale Importo (EUR) Saldo (EUR)",
+                    "05/10 05/10 Stipendio +200,00 300,00",
+                    "Saldo fine trimestre: 300,00 EUR",
+                ]
+            )
+        ]
+        tr_pages = [
+            "\n".join(
+                [
+                    "TRADE REPUBLIC BANK GMBH",
+                    "Conto corrente 500,00 € 0,00 € 50,00 € 450,00 €",
+                    "TRANSAZIONI SUL CONTO",
+                    "01 dic",
+                    "2026 Commercio Savings plan execution 50,00 € 450,00 €",
+                    "PANORAMICA DEL SALDO",
+                ]
+            )
+        ]
+        rev_pages = [
+            "\n".join(
+                [
+                    "Estratto conto personalizzato",
+                    " 1 dic 2026 - 6 dic 2026",
+                    "Revolut Bank UAB (Italian Branch)",
+                    "Saldo di apertura 118,45€",
+                    "Saldo di chiusura 98,45€",
+                    "Riepilogo delle transazioni",
+                    "1 dic 2026 To Bitpanda Altri -20,00€ 98,45€ 0,00€ 0,00€ 0,00€",
+                    "Totale -20,00€ 0,00€ 0,00€ 0,00€",
+                ]
+            )
+        ]
+
+        results: List[StatementResult] = []
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for idx, pages in enumerate((bbva_pages, tr_pages, rev_pages)):
+                pdf_path = Path(tmp_dir) / f"stmt_{idx}.pdf"
+                pdf_path.write_bytes(b"%PDF-1.4")
+                mock_reader = _make_mock_reader(pages)
+                with patch.object(statement_parser, "PdfReader", return_value=mock_reader):
+                    results.append(parse_statement_pdf(pdf_path))
+
+            # Controllo quadratura matematica attivo per tutti i PDF del batch
+            self.assertEqual([r.provider for r in results], ["BBVA", "Trade Republic", "Revolut"])
+            self.assertTrue(all(r.balance_ok for r in results))
+            self.assertEqual([r.initial_balance for r in results], [100.00, 500.00, 118.45])
+            self.assertEqual([r.final_calc_balance for r in results], [300.00, 450.00, 98.45])
+
+            # Impostazione di default: nessuna riga "Saldo iniziale" esportata nel CSV
+            out_default = Path(tmp_dir) / "default.csv"
+            written_default = write_spicci_csv(results=results, output_csv=out_default)
+            self.assertEqual(written_default, 3)
+
+            with out_default.open("r", newline="", encoding="utf-8-sig") as f:
+                default_rows = list(csv.DictReader(f))
+            self.assertEqual(len(default_rows), 3)
+            self.assertFalse(any("Saldo iniziale" in r["Descrizione"] for r in default_rows))
+            self.assertFalse(any(r["Categoria"] == "Altre entrate" for r in default_rows))
+
+            # Se abilitata manualmente, include ancora le righe di saldo iniziale
+            out_with_init = Path(tmp_dir) / "with_init.csv"
+            written_with_init = write_spicci_csv(
+                results=results,
+                output_csv=out_with_init,
+                include_initial_balance=True,
+            )
+            self.assertEqual(written_with_init, 6)
+
+    def test_gui_initial_balance_checkbox_disabled_by_default(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from main import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        window = MainWindow()
+        try:
+            self.assertFalse(window.chk_initial_bal.isChecked())
+            self.assertIn("Spicci", window.chk_initial_bal.toolTip())
+        finally:
+            window.close()
 
     def test_pdfs_in_folder(self) -> None:
         env_dir = os.environ.get("PDF_TEST_DIR") or os.environ.get("BBVA_PDF_DIR")

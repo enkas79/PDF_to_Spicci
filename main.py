@@ -101,7 +101,8 @@ class MainWindow(QMainWindow):
         opt_row.addWidget(self.input_conto)
 
         self.chk_initial_bal = QCheckBox("Includi riga Saldo Iniziale")
-        self.chk_initial_bal.setChecked(True)
+        self.chk_initial_bal.setChecked(False)
+        self.chk_initial_bal.setToolTip("Sconsigliato per l'import su Spicci: può gonfiare le entrate")
         opt_row.addWidget(self.chk_initial_bal)
 
         self.chk_skip_duplicates = QCheckBox("Salta duplicati")
@@ -186,13 +187,23 @@ class MainWindow(QMainWindow):
 
         self.log_box.clear()
         results: List[StatementResult] = []
+        discrepancies: List[str] = []
         for pdf_path in self.pdf_paths:
             try:
                 res = parse_statement_pdf(pdf_path)
                 results.append(res)
-                status = "OK" if res.balance_ok else f"DISCREPANZA (calc={res.final_calc_balance})"
+                if res.balance_ok:
+                    status = "OK"
+                    prefix = "[OK]"
+                else:
+                    detail = f"calc={res.final_calc_balance}"
+                    if res.final_pdf_balance is not None:
+                        detail += f", pdf={res.final_pdf_balance}"
+                    status = f"DISCREPANZA ({detail})"
+                    prefix = "[ATTENZIONE]"
+                    discrepancies.append(f"{pdf_path.name}: {status}")
                 self.log_box.append(
-                    f"[OK] [{res.provider}] {pdf_path.name}: {len(res.transactions)} movimenti | Saldo: {status}"
+                    f"{prefix} [{res.provider}] {pdf_path.name}: {len(res.transactions)} movimenti | Saldo: {status}"
                 )
             except (FileNotFoundError, ValueError, RuntimeError) as exc:
                 self.log_box.append(f"[ERRORE] {pdf_path.name}: {exc}")
@@ -208,11 +219,12 @@ class MainWindow(QMainWindow):
                 existing_csv=existing_csv,
                 skip_duplicates=self.chk_skip_duplicates.isChecked(),
             )
-            QMessageBox.information(
-                self,
-                "Completato",
-                f"Esportazione completata con successo.\nRighe totali scritte: {total_rows}",
-            )
+            msg = f"Esportazione completata con successo.\nRighe totali scritte: {total_rows}"
+            if discrepancies:
+                msg += "\n\nAttenzione — rilevate discrepanze di saldo in:\n- " + "\n- ".join(discrepancies)
+                QMessageBox.warning(self, "Completato con discrepanze", msg)
+            else:
+                QMessageBox.information(self, "Completato", msg)
         except (FileNotFoundError, ValueError, OSError) as exc:
             QMessageBox.critical(self, "Errore salvataggio", f"Impossibile elaborare o scrivere il CSV:\n{exc}")
 
@@ -223,8 +235,9 @@ class MainWindow(QMainWindow):
             "1. Clicca 'Aggiungi PDF...' o 'Aggiungi Cartella...' per caricare gli estratti conto BBVA, Trade Republic o Revolut.\n"
             "2. (Opzionale) Seleziona un 'CSV Base' esistente da unire e lascia attivo 'Salta duplicati'.\n"
             "3. Lascia vuoto 'Forza Conto' per usare automaticamente il provider rilevato (BBVA / Trade Republic / Revolut).\n"
-            "4. Clicca 'Genera CSV Unico...' e salva il file pronto per l'importazione in Spicci.\n\n"
-            "Nota: il log mostra il provider rilevato e verifica la quadratura matematica dei saldi.",
+            "4. Lascia disattivato 'Includi riga Saldo Iniziale' per l'import su Spicci (il saldo iniziale del conto va impostato direttamente in Spicci).\n"
+            "5. Clicca 'Genera CSV Unico...' e salva il file pronto per l'importazione in Spicci.\n\n"
+            "Nota: il log mostra sempre il provider rilevato e verifica la quadratura matematica dei saldi per ogni PDF.",
         )
 
     def _show_about(self) -> None:

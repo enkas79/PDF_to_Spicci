@@ -11,6 +11,7 @@ Utility desktop in Python + PyQt6 per convertire estratti conto PDF di **BBVA**,
 - **Unione CSV e deduplicazione (`write_spicci_csv`)**:
   - Permette di partire da un **CSV Base** esistente e accodare i nuovi movimenti senza duplicati (chiave `(Data, Importo_normalizzato, Descrizione)`), preservando categorie e tag già assegnati.
   - Assegna automaticamente il nome del conto dal provider rilevato oppure permette di impostare manualmente `Forza Conto`.
+  - **Saldo iniziale escluso dal CSV per default**: l'opzione `Includi riga Saldo Iniziale` è disattivata di default, perché l'importazione di righe di saldo iniziale per più estratti conto farebbe sì che Spicci le interpreti come entrate, falsando i totali mensili (il saldo iniziale del conto va impostato direttamente nelle impostazioni del conto su Spicci). La verifica matematica interna della quadratura (`balance_ok`) continua comunque a essere eseguita per ogni PDF e mostrata nel log.
   - Esporta in formato `utf-8-sig` con `csv.QUOTE_ALL`, ordinato per data decrescente.
 - **Architettura modulare**:
   - `statement_parser.py`: logica di parsing, validazione saldi ed esportazione CSV.
@@ -54,7 +55,8 @@ python main.py
 1. Clicca **Aggiungi PDF...** o **Aggiungi Cartella...** per caricare gli estratti conto PDF.
 2. *(Opzionale)* Seleziona un **CSV Base** esistente da unire e mantieni attivo **Salta duplicati**.
 3. Lascia vuoto **Forza Conto** per usare automaticamente il provider rilevato (`BBVA`, `Trade Republic`, `Revolut`), oppure inserisci un nome conto personalizzato.
-4. Clicca **Genera CSV Unico...** per esportare il CSV pronto per Spicci.
+4. Mantieni disattivata **Includi riga Saldo Iniziale** per l'importazione in Spicci (imposta il saldo iniziale direttamente su Spicci; il parser continua comunque a verificare la quadratura matematica dei saldi nel log).
+5. Clicca **Genera CSV Unico...** per esportare il CSV pronto per Spicci.
 
 ### Test e verifica rapida da terminale
 
@@ -76,7 +78,7 @@ python tests/test_parser.py percorso/cartella_pdf
 PDF_to_Spicci/
 ├── main.py                # GUI PyQt6
 ├── statement_parser.py    # Logica di parsing multi-banca ed export CSV
-├── version.txt            # Versione corrente (0.4.0)
+├── version.txt            # Versione corrente (0.5.0)
 ├── requirements.txt       # Dipendenze Python
 ├── tests/
 │   └── test_parser.py     # Unit test e verifica cartella PDF

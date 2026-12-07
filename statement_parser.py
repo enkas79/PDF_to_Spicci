@@ -15,9 +15,9 @@ VERSION_FILE = Path(__file__).resolve().parent / "version.txt"
 def load_version() -> str:
     try:
         text = VERSION_FILE.read_text(encoding="utf-8").strip()
-        return text or "0.4.0"
+        return text or "0.5.0"
     except OSError:
-        return "0.4.0"
+        return "0.5.0"
 
 
 __version__: str = load_version()
@@ -816,7 +816,7 @@ def write_spicci_csv(
     results: Iterable[StatementResult],
     output_csv: Path,
     account_name: Optional[str] = None,
-    include_initial_balance: bool = True,
+    include_initial_balance: bool = False,
     existing_csv: Optional[Path] = None,
     skip_duplicates: bool = True,
 ) -> int:
