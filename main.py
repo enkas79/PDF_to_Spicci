@@ -96,7 +96,7 @@ class MainWindow(QMainWindow):
         opt_row = QHBoxLayout()
         opt_row.addWidget(QLabel("Forza Conto:"))
         self.input_conto = QLineEdit()
-        self.input_conto.setPlaceholderText("Automatico (BBVA / Trade Republic / Revolut)")
+        self.input_conto.setPlaceholderText("Automatico (BBVA / Trade Republic / Revolut / CartaBCC)")
         self.input_conto.setMaximumWidth(260)
         opt_row.addWidget(self.input_conto)
 
@@ -232,12 +232,12 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "Guida rapida",
-            "1. Clicca 'Aggiungi PDF...' o 'Aggiungi Cartella...' per caricare gli estratti conto BBVA, Trade Republic o Revolut.\n"
+            "1. Clicca 'Aggiungi PDF...' o 'Aggiungi Cartella...' per caricare gli estratti conto BBVA, Trade Republic, Revolut o CartaBCC.\n"
             "2. (Opzionale) Seleziona un 'CSV Base' esistente da unire e lascia attivo 'Salta duplicati'.\n"
-            "3. Lascia vuoto 'Forza Conto' per usare automaticamente il provider rilevato (BBVA / Trade Republic / Revolut).\n"
+            "3. Lascia vuoto 'Forza Conto' per usare automaticamente il provider rilevato (BBVA / Trade Republic / Revolut / CartaBCC).\n"
             "4. Lascia disattivato 'Includi riga Saldo Iniziale' per l'import su Spicci (il saldo iniziale del conto va impostato direttamente in Spicci).\n"
             "5. Clicca 'Genera CSV Unico...' e salva il file pronto per l'importazione in Spicci.\n\n"
-            "Nota: il log mostra sempre il provider rilevato e verifica la quadratura matematica dei saldi per ogni PDF.",
+            "Nota: il log mostra sempre il provider rilevato e verifica la quadratura matematica dei saldi/totali per ogni PDF.",
         )
 
     def _show_about(self) -> None:
@@ -249,8 +249,8 @@ class MainWindow(QMainWindow):
             f"Autore: Enrico Martini\n"
             f"Licenza: MIT\n"
             f"GitHub: https://github.com/enkas79/PDF_to_Spicci\n\n"
-            f"Utility desktop per convertire estratti conto PDF BBVA, Trade Republic e Revolut "
-            f"in un CSV unificato per Spicci, con verifica automatica dei saldi e deduplicazione.",
+            f"Utility desktop per convertire estratti conto PDF BBVA, Trade Republic, Revolut e CartaBCC "
+            f"in un CSV unificato per Spicci, con verifica automatica dei saldi/totali e deduplicazione.",
         )
 
 

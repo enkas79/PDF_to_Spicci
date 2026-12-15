@@ -15,14 +15,14 @@ VERSION_FILE = Path(__file__).resolve().parent / "version.txt"
 def load_version() -> str:
     try:
         text = VERSION_FILE.read_text(encoding="utf-8").strip()
-        return text or "0.5.0"
+        return text or "0.6.0"
     except OSError:
-        return "0.5.0"
+        return "0.6.0"
 
 
 __version__: str = load_version()
 
-Provider = Literal["BBVA", "Trade Republic", "Revolut"]
+Provider = Literal["BBVA", "Trade Republic", "Revolut", "CartaBCC"]
 
 SPICCI_FIELDNAMES: List[str] = [
     "Data",
@@ -177,6 +177,112 @@ REVOLUT_NOISE_PREFIXES = (
     "Saldo Imposte ritenute",
 )
 
+# --- CartaBCC (Numia / Banca delle Terre Venete) regex & constants ---
+FLEX_AMOUNT_PATTERN = r"[+-]?(?:\d{1,3}(?:[.,]\d{3})+|\d+)[.,]\d{2}"
+FLEX_AMOUNT_RE = re.compile(FLEX_AMOUNT_PATTERN)
+
+CB_EC_DATE_LINE_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})\s+(\d{2}/\d{2}/\d{4})(?:\s+(.*))?$")
+CB_EC_ONLY_DATE_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})$")
+CB_EC_PREV_BAL_RE = re.compile(
+    rf"SALDO PRECEDENTE A VS\.\s*(DEBITO|CREDITO)\s+({FLEX_AMOUNT_PATTERN})",
+    re.IGNORECASE,
+)
+CB_EC_CURR_BAL_RE = re.compile(
+    rf"SALDO ATTUALE A VS\.\s*(DEBITO|CREDITO)\s+({FLEX_AMOUNT_PATTERN})",
+    re.IGNORECASE,
+)
+CB_EC_RIEPILOGO_INIT_RE = re.compile(
+    rf"Saldo iniziale:\s*({FLEX_AMOUNT_PATTERN})",
+    re.IGNORECASE,
+)
+CB_EC_RIEPILOGO_END_RE = re.compile(
+    rf"Saldo finale:\s*({FLEX_AMOUNT_PATTERN})",
+    re.IGNORECASE,
+)
+CB_EC_DEBIT_SUM_RE = re.compile(
+    rf"Transazioni a debito[:\s.]*({FLEX_AMOUNT_PATTERN})(?:\s*\(numero:\s*(\d+)\))?",
+    re.IGNORECASE,
+)
+CB_EC_CREDIT_SUM_RE = re.compile(
+    rf"Transazioni a credito[:\s.]*({FLEX_AMOUNT_PATTERN})(?:\s*\(numero:\s*(\d+)\))?",
+    re.IGNORECASE,
+)
+CB_EC_STMT_DATE_RE = re.compile(
+    r"Data Estratto Conto:\s*(\d{2}/\d{2}/\d{4})",
+    re.IGNORECASE,
+)
+CB_EC_FX_TAIL_RE = re.compile(
+    rf"^(.*?)\s+({FLEX_AMOUNT_PATTERN})\s+([A-Z]{{3}})\s+({FLEX_AMOUNT_PATTERN})\s*$"
+)
+CB_EC_EUR_TAIL_RE = re.compile(rf"^(.*?)\s+({FLEX_AMOUNT_PATTERN})\s*$")
+CB_EC_NOISE_PREFIXES = (
+    "Estratto conto mensile in euro",
+    "Situazione contabile in euro",
+    "DATA ACQUISTO",
+    "Carta N.",
+    "Commissioni e spese",
+    "Commissioni, spese",
+    "SALDO PRECEDENTE",
+    "SALDO ATTUALE",
+    "Numia S.p.A.",
+    "Iccrea Banca",
+    "BCC Pay",
+    "Società con socio unico",
+    "Codice Fiscale, Partita IVA",
+    "Imposta di bollo assolta",
+    "Servizio Clienti",
+    "Numeri utili",
+    "Data Estratto Conto",
+)
+
+CB_LISTA_DATE_START_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})(?:\b|(?=\D))(.*)$")
+CB_LISTA_TIME_PREFIX_RE = re.compile(r"^\d{2}:\d{2}:\d{2}(?:\s+(.*))?$")
+CB_LISTA_REG_TAIL_RE = re.compile(
+    rf"^\d{{2}}/\d{{2}}/\d{{4}}\s*[A-Z]{{3}}\s*{FLEX_AMOUNT_PATTERN}\s+{FLEX_AMOUNT_PATTERN}\s*$"
+)
+CB_LISTA_COMPACT_SPLIT_RE = re.compile(
+    rf"(?:(?<=\d)|(?<=[A-Z]{{3}}))\s+(?=\d{{2}}/\d{{2}}/\d{{4}}\s+(?:\d{{2}}:\d{{2}}:\d{{2}}|\d{{2}}/\d{{2}}/\d{{4}}))"
+)
+CB_LISTA_STREAM_ROW_RE = re.compile(
+    rf"^(\d{{2}}/\d{{2}}/\d{{4}})\s+(?:(\d{{2}}:\d{{2}}:\d{{2}})\s+)?({FLEX_AMOUNT_PATTERN})(.*)\s*(\d{{2}}/\d{{2}}/\d{{4}})\s*([A-Z]{{3}})\s*({FLEX_AMOUNT_PATTERN})\s+({FLEX_AMOUNT_PATTERN})\s*$"
+)
+CB_LISTA_LAYOUT_HEAD_RE = re.compile(
+    r"^(\d{2}/\d{2}/\d{4})(?:\s+(\d{2}:\d{2}:\d{2}))?\s+(\d{2}/\d{2}/\d{4})(?:\s+(.*))?$"
+)
+CB_LISTA_LAYOUT_TAIL_RE = re.compile(
+    rf"^(.*?)\s+({FLEX_AMOUNT_PATTERN})\s+({FLEX_AMOUNT_PATTERN})\s+({FLEX_AMOUNT_PATTERN})\s+([A-Z]{{3}})\s*$"
+)
+CB_LISTA_PAGE_RE = re.compile(r"^Pag\.\s*\d+\s*(?:di|/)\s*\d+$", re.IGNORECASE)
+CB_LISTA_CARD_MASK_RE = re.compile(r"^\d{6}\*+\d{4}$")
+CB_LISTA_HEADER_TOKENS = (
+    "descrizione delle operazioni",
+    "descrizione operazioni",
+    "data registrazione",
+    "data acquisto",
+    "importo originale",
+    "importo euro",
+    "lista movimenti",
+    "commissioni",
+    "registrazione",
+    "importo",
+    "valuta",
+    "euro",
+    "data",
+)
+CB_LISTA_NOISE_PREFIXES = (
+    "Servizio Clienti",
+    "06.80.80.800",
+    "Intestatario",
+    "Numero Carta",
+    "Tipo Carta",
+    "Plafond",
+    "Disponibilità",
+    "Per le eventuali operazioni",
+    "e' precisata nel contratto",
+    "Ove l'informazione",
+    "NOTA: e' possibile",
+)
+
 
 @dataclass(frozen=True)
 class ParsedTransaction:
@@ -202,6 +308,28 @@ class StatementResult:
 def parse_euro_amount(raw: str) -> float:
     cleaned = raw.strip().replace("€", "").replace("EUR", "").strip()
     cleaned = cleaned.replace(".", "").replace(",", ".")
+    value = round(float(cleaned), 2)
+    return 0.0 if value == 0.0 else value
+
+
+def parse_flexible_amount(raw: str) -> float:
+    """Parse monetary amounts in Italian (1.976,04 / -114,00) or Anglo-Saxon (1,976.04 / -27.99) format."""
+    cleaned = raw.strip().replace("€", "").replace("EUR", "").strip()
+    if not cleaned:
+        raise ValueError("Importo vuoto.")
+    if "," in cleaned and "." in cleaned:
+        if cleaned.rfind(",") > cleaned.rfind("."):
+            cleaned = cleaned.replace(".", "").replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    elif "," in cleaned:
+        if re.search(r",\d{1,2}$", cleaned):
+            cleaned = cleaned.replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    elif "." in cleaned:
+        if not re.search(r"\.\d{1,2}$", cleaned):
+            cleaned = cleaned.replace(".", "")
     value = round(float(cleaned), 2)
     return 0.0 if value == 0.0 else value
 
@@ -233,13 +361,34 @@ def detect_provider(full_text: str) -> Provider:
     ):
         return "Revolut"
     if (
+        "CARTABCC" in upper
+        or "NUMIA S.P.A." in upper
+        or "BCC PAY" in upper
+        or "SALDO PRECEDENTE A VS. DEBITO" in upper
+        or "SALDO PRECEDENTE A VS. CREDITO" in upper
+        or (
+            "LISTA MOVIMENTI" in upper
+            and (
+                "TOTALE MOVIMENTI" in upper
+                or "LISTA AUTORIZZAZIONI" in upper
+                or "IMPORTO EURO" in upper
+                or "06.80.80.800" in upper
+            )
+        )
+        or (
+            ("SITUAZIONE CONTABILE IN EURO" in upper or "ESTRATTO CONTO MENSILE IN EURO" in upper)
+            and "DATA ACQUISTO" in upper
+        )
+    ):
+        return "CartaBCC"
+    if (
         "BANCO BILBAO VIZCAYA ARGENTARIA" in upper
         or "BBVA" in upper
         or "ESTRATTO CONTO TRIMESTRALE" in upper
         or "SALDO INIZIO TRIMESTRE" in upper
     ):
         return "BBVA"
-    raise ValueError("Provider non riconosciuto nel PDF (atteso BBVA, Trade Republic o Revolut).")
+    raise ValueError("Provider non riconosciuto nel PDF (atteso BBVA, Trade Republic, Revolut o CartaBCC).")
 
 
 def _read_pdf_pages(pdf_path: Path) -> List[str]:
@@ -769,6 +918,454 @@ def parse_revolut_pdf(pdf_path: Path) -> StatementResult:
     return _parse_revolut_pages(pages_text, pdf_path.name)
 
 
+# --- CartaBCC parsing ---
+
+def _parse_it_date_ddmmyyyy(raw: str) -> str:
+    dt = datetime.strptime(raw.strip(), "%d/%m/%Y")
+    return dt.strftime("%Y-%m-%d")
+
+
+def _is_cartabcc_ec_noise(line: str) -> bool:
+    s = line.strip()
+    if not s:
+        return True
+    if CB_EC_DATE_LINE_RE.match(s) or CB_EC_ONLY_DATE_RE.match(s):
+        return False
+    if s.startswith(CB_EC_NOISE_PREFIXES):
+        return True
+    if CB_LISTA_PAGE_RE.fullmatch(s):
+        return True
+    return False
+
+
+def _is_cartabcc_lista_noise(line: str) -> bool:
+    s = line.strip()
+    if not s:
+        return True
+    if CB_LISTA_PAGE_RE.fullmatch(s) or CB_LISTA_CARD_MASK_RE.fullmatch(s):
+        return True
+    if s.startswith(CB_LISTA_NOISE_PREFIXES):
+        return True
+    low = s.lower()
+    for token in CB_LISTA_HEADER_TOKENS:
+        low = low.replace(token, " ")
+    return re.sub(r"[\s.,:/-]+", "", low) == ""
+
+
+def _parse_cartabcc_estratto_conto(pages_text: List[str], source_name: str) -> StatementResult:
+    """Parse CartaBCC 'Estratto Conto' / 'Situazione contabile in euro' format.
+
+    In the PDF, debits/expenses are positive and credits (e.g. ADDEBITO IN C/C,
+    refunds) are negative. They are negated here to match Spicci convention
+    (expenses negative, credits/repayments positive).
+    """
+    all_lines: List[str] = []
+    for text in pages_text:
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped:
+                all_lines.append(stripped)
+
+    full_text = "\n".join(all_lines)
+
+    prev_match = CB_EC_PREV_BAL_RE.search(full_text)
+    if prev_match:
+        prev_val = parse_flexible_amount(prev_match.group(2))
+        initial_balance: Optional[float] = (
+            -prev_val if prev_match.group(1).upper() == "DEBITO" else prev_val
+        )
+    else:
+        riep_init = CB_EC_RIEPILOGO_INIT_RE.search(full_text)
+        initial_balance = -parse_flexible_amount(riep_init.group(1)) if riep_init else None
+
+    curr_match = CB_EC_CURR_BAL_RE.search(full_text)
+    if curr_match:
+        curr_val = parse_flexible_amount(curr_match.group(2))
+        final_pdf_balance: Optional[float] = (
+            -curr_val if curr_match.group(1).upper() == "DEBITO" else curr_val
+        )
+    else:
+        riep_end = CB_EC_RIEPILOGO_END_RE.search(full_text)
+        final_pdf_balance = -parse_flexible_amount(riep_end.group(1)) if riep_end else None
+
+    stmt_date_match = CB_EC_STMT_DATE_RE.search(full_text)
+    period_start_iso: Optional[str] = (
+        f"{_parse_it_date_ddmmyyyy(stmt_date_match.group(1))[:7]}-01"
+        if stmt_date_match
+        else None
+    )
+
+    tx_raw_lines: List[str] = []
+    in_section = False
+    for line in all_lines:
+        upper = line.upper()
+        if not in_section:
+            if "SALDO PRECEDENTE A VS." in upper or "DATA ACQUISTO" in upper:
+                in_section = True
+                if not upper.startswith(("SALDO PRECEDENTE", "DATA ACQUISTO")):
+                    tx_raw_lines.append(line)
+            continue
+        if (
+            "SALDO ATTUALE A VS." in upper
+            or "RIEPILOGO OPERAZIONI" in upper
+            or upper.startswith("COME DA VOSTRE ISTRUZIONI")
+        ):
+            break
+        tx_raw_lines.append(line)
+
+    if not in_section:
+        raise ValueError(f"Sezione movimenti Estratto Conto CartaBCC non trovata in '{source_name}'.")
+
+    filtered_lines = [line for line in tx_raw_lines if not _is_cartabcc_ec_noise(line)]
+
+    # Ricompatta date spezzate su due righe (es. "01/01/2026\n05/01/2026 ...")
+    compacted_lines: List[str] = []
+    i = 0
+    while i < len(filtered_lines):
+        cur = filtered_lines[i]
+        if CB_EC_ONLY_DATE_RE.match(cur) and i + 1 < len(filtered_lines) and CB_EC_ONLY_DATE_RE.match(filtered_lines[i + 1].split()[0]):
+            compacted_lines.append(f"{cur} {filtered_lines[i + 1]}")
+            i += 2
+            continue
+        compacted_lines.append(cur)
+        i += 1
+
+    blocks: List[List[str]] = []
+    current_block: Optional[List[str]] = None
+    for line in compacted_lines:
+        if CB_EC_DATE_LINE_RE.match(line):
+            if current_block is not None:
+                blocks.append(current_block)
+            current_block = [line]
+        elif current_block is not None:
+            current_block.append(line)
+        else:
+            raise ValueError(
+                f"Riga non riconosciuta nella sezione Estratto Conto CartaBCC in '{source_name}': {line!r}"
+            )
+    if current_block is not None:
+        blocks.append(current_block)
+
+    transactions: List[ParsedTransaction] = []
+    running = initial_balance
+    for block in blocks:
+        first_match = CB_EC_DATE_LINE_RE.match(block[0])
+        if not first_match:
+            continue
+        data_iso = _parse_it_date_ddmmyyyy(first_match.group(1))
+        first_tail = (first_match.group(3) or "").strip()
+        combined = clean_whitespace(" ".join(([first_tail] if first_tail else []) + block[1:]))
+
+        fx_match = CB_EC_FX_TAIL_RE.match(combined)
+        if fx_match:
+            desc_base = clean_whitespace(fx_match.group(1))
+            orig_val = parse_flexible_amount(fx_match.group(2))
+            cur_code = fx_match.group(3)
+            eur_val_pdf = parse_flexible_amount(fx_match.group(4))
+            descrizione = f"{desc_base} ({cur_code} {orig_val:.2f})"
+        else:
+            eur_match = CB_EC_EUR_TAIL_RE.match(combined)
+            if not eur_match:
+                raise ValueError(
+                    f"Impossibile estrarre importo Estratto Conto CartaBCC in '{source_name}': {combined!r}"
+                )
+            descrizione = clean_whitespace(eur_match.group(1))
+            eur_val_pdf = parse_flexible_amount(eur_match.group(2))
+
+        importo = 0.0 if eur_val_pdf == 0.0 else round(-eur_val_pdf, 2)
+        if running is not None:
+            running = round(running + importo, 2)
+
+        transactions.append(
+            ParsedTransaction(
+                data_iso=data_iso,
+                importo=importo,
+                saldo_pdf=running if running is not None else 0.0,
+                descrizione=descrizione,
+                source_file=source_name,
+            )
+        )
+
+    balance_ok = initial_balance is not None
+    if running is not None and final_pdf_balance is not None and running != final_pdf_balance:
+        balance_ok = False
+
+    debit_summary = CB_EC_DEBIT_SUM_RE.search(full_text)
+    if debit_summary:
+        expected_debit = parse_flexible_amount(debit_summary.group(1))
+        actual_debit = round(sum(-tx.importo for tx in transactions if tx.importo < 0), 2)
+        if actual_debit != expected_debit:
+            balance_ok = False
+        if debit_summary.group(2) is not None:
+            actual_debit_count = sum(1 for tx in transactions if tx.importo < 0)
+            if actual_debit_count != int(debit_summary.group(2)):
+                balance_ok = False
+
+    credit_summary = CB_EC_CREDIT_SUM_RE.search(full_text)
+    if credit_summary:
+        expected_credit = parse_flexible_amount(credit_summary.group(1))
+        actual_credit = round(sum(tx.importo for tx in transactions if tx.importo > 0), 2)
+        if actual_credit != expected_credit:
+            balance_ok = False
+        if credit_summary.group(2) is not None:
+            actual_credit_count = sum(1 for tx in transactions if tx.importo > 0)
+            if actual_credit_count != int(credit_summary.group(2)):
+                balance_ok = False
+
+    if period_start_iso is None and transactions:
+        period_start_iso = f"{min(tx.data_iso for tx in transactions)[:7]}-01"
+
+    return StatementResult(
+        source_file=source_name,
+        provider="CartaBCC",
+        period_start_iso=period_start_iso,
+        initial_balance=initial_balance,
+        transactions=transactions,
+        balance_ok=balance_ok,
+        final_calc_balance=running,
+        final_pdf_balance=final_pdf_balance,
+    )
+
+
+def _emit_cartabcc_lista_transactions(
+    data_iso: str,
+    descrizione: str,
+    euro_val: float,
+    comm_val: float,
+    orig_val: float,
+    valuta: str,
+    source_name: str,
+    out: List[ParsedTransaction],
+) -> None:
+    """Emit deterministic Spicci transactions for a Lista Movimenti row.
+
+    Rules:
+    - Foreign currency (valuta != 'EUR'): append '(<VALUTA> <orig_val:.2f>)' to
+      description for traceability while keeping Importo in EUR.
+    - Fee-only rows such as IMPOSTA DI BOLLO (Importo EURO == 0.00 and
+      Commissioni != 0.00): emit 1 transaction with importo = Commissioni.
+    - Standard rows with Commissioni != 0.00: emit the base operation
+      (importo = Importo EURO) plus a separate fee transaction
+      ('Commissioni <descrizione>', importo = Commissioni) so categories remain
+      separable in Spicci and sum(importo) equals 'Totale Movimenti'.
+    """
+    desc_base = clean_whitespace(descrizione)
+    if valuta != "EUR":
+        desc_base = f"{desc_base} ({valuta} {orig_val:.2f})".strip()
+
+    if euro_val == 0.0 and comm_val != 0.0:
+        out.append(
+            ParsedTransaction(
+                data_iso=data_iso,
+                importo=comm_val,
+                saldo_pdf=0.0,
+                descrizione=desc_base,
+                source_file=source_name,
+            )
+        )
+        return
+
+    out.append(
+        ParsedTransaction(
+            data_iso=data_iso,
+            importo=euro_val,
+            saldo_pdf=0.0,
+            descrizione=desc_base,
+            source_file=source_name,
+        )
+    )
+    if comm_val != 0.0:
+        out.append(
+            ParsedTransaction(
+                data_iso=data_iso,
+                importo=comm_val,
+                saldo_pdf=0.0,
+                descrizione=f"Commissioni {desc_base}",
+                source_file=source_name,
+            )
+        )
+
+
+def _parse_cartabcc_lista_block(block: List[str], source_name: str) -> Tuple[str, str, float, float, float, str]:
+    """Parse one Lista Movimenti block in either pypdf stream order or visual column order."""
+    # Se data acquisto e data registrazione sono spezzate su due righe in ordine visuale, uniscile
+    normalized_block = list(block)
+    if (
+        len(normalized_block) >= 2
+        and CB_EC_ONLY_DATE_RE.match(normalized_block[0])
+        and CB_EC_ONLY_DATE_RE.match(normalized_block[1].split()[0])
+    ):
+        normalized_block = [f"{normalized_block[0]} {normalized_block[1]}"] + normalized_block[2:]
+
+    layout_head = CB_LISTA_LAYOUT_HEAD_RE.match(normalized_block[0])
+    if layout_head:
+        data_iso = _parse_it_date_ddmmyyyy(layout_head.group(1))
+        rest_first = (layout_head.group(4) or "").strip()
+        rest_lines: List[str] = []
+        for cont in normalized_block[1:]:
+            time_match = CB_LISTA_TIME_PREFIX_RE.match(cont)
+            cleaned_cont = (time_match.group(1) or "").strip() if time_match else cont.strip()
+            if cleaned_cont:
+                rest_lines.append(cleaned_cont)
+
+        # Caso 1: i 4 valori finali sono già sulla prima riga e la descrizione continua sulle righe successive
+        tail_first = CB_LISTA_LAYOUT_TAIL_RE.match(rest_first)
+        if tail_first:
+            desc_parts = [clean_whitespace(tail_first.group(1))] + rest_lines
+            descrizione = clean_whitespace(" ".join(p for p in desc_parts if p))
+            orig_val = parse_flexible_amount(tail_first.group(2))
+            euro_val = parse_flexible_amount(tail_first.group(3))
+            comm_val = parse_flexible_amount(tail_first.group(4))
+            valuta = tail_first.group(5)
+            return data_iso, descrizione, euro_val, comm_val, orig_val, valuta
+
+        # Caso 2: i 4 valori finali si trovano al fondo del blocco unito
+        joined_rest = clean_whitespace(" ".join(([rest_first] if rest_first else []) + rest_lines))
+        tail_joined = CB_LISTA_LAYOUT_TAIL_RE.match(joined_rest)
+        if tail_joined:
+            descrizione = clean_whitespace(tail_joined.group(1))
+            orig_val = parse_flexible_amount(tail_joined.group(2))
+            euro_val = parse_flexible_amount(tail_joined.group(3))
+            comm_val = parse_flexible_amount(tail_joined.group(4))
+            valuta = tail_joined.group(5)
+            return data_iso, descrizione, euro_val, comm_val, orig_val, valuta
+
+    joined_stream = clean_whitespace(" ".join(block))
+    stream_match = CB_LISTA_STREAM_ROW_RE.match(joined_stream)
+    if stream_match:
+        data_iso = _parse_it_date_ddmmyyyy(stream_match.group(1))
+        euro_val = parse_flexible_amount(stream_match.group(3))
+        descrizione = clean_whitespace(stream_match.group(4))
+        _parse_it_date_ddmmyyyy(stream_match.group(5))  # valida data registrazione
+        valuta = stream_match.group(6)
+        orig_val = parse_flexible_amount(stream_match.group(7))
+        comm_val = parse_flexible_amount(stream_match.group(8))
+        return data_iso, descrizione, euro_val, comm_val, orig_val, valuta
+
+    raise ValueError(
+        f"Impossibile estrarre movimento Lista Movimenti CartaBCC in '{source_name}': {joined_stream!r}"
+    )
+
+
+def _parse_cartabcc_lista_movimenti(pages_text: List[str], source_name: str) -> StatementResult:
+    """Parse CartaBCC 'Lista Movimenti' format, ignoring 'Lista Autorizzazioni'."""
+    all_lines: List[str] = []
+    for text in pages_text:
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped:
+                all_lines.append(stripped)
+
+    mov_lines: List[str] = []
+    in_movimenti = False
+    expect_totale_amount = False
+    totale_movimenti_pdf: Optional[float] = None
+
+    for line in all_lines:
+        upper = line.upper()
+        if expect_totale_amount:
+            amt_match = FLEX_AMOUNT_RE.search(line)
+            if amt_match:
+                totale_movimenti_pdf = parse_flexible_amount(amt_match.group(0))
+            expect_totale_amount = False
+            break
+
+        if not in_movimenti:
+            if "LISTA MOVIMENTI" in upper:
+                in_movimenti = True
+            continue
+
+        if "TOTALE MOVIMENTI" in upper:
+            amt_match = FLEX_AMOUNT_RE.search(line)
+            if amt_match:
+                totale_movimenti_pdf = parse_flexible_amount(amt_match.group(0))
+                break
+            expect_totale_amount = True
+            continue
+
+        if "LISTA AUTORIZZAZIONI" in upper:
+            break
+
+        if _is_cartabcc_lista_noise(line):
+            continue
+
+        for subline in CB_LISTA_COMPACT_SPLIT_RE.split(line):
+            s = subline.strip()
+            if s and not _is_cartabcc_lista_noise(s):
+                mov_lines.append(s)
+
+    if not in_movimenti:
+        raise ValueError(f"Sezione 'Lista Movimenti' CartaBCC non trovata in '{source_name}'.")
+
+    blocks: List[List[str]] = []
+    current_block: Optional[List[str]] = None
+    for line in mov_lines:
+        if CB_LISTA_DATE_START_RE.match(line) and not CB_LISTA_REG_TAIL_RE.match(line):
+            if current_block is not None:
+                blocks.append(current_block)
+            current_block = [line]
+        elif current_block is not None:
+            current_block.append(line)
+        else:
+            raise ValueError(
+                f"Riga non riconosciuta nella sezione Lista Movimenti CartaBCC in '{source_name}': {line!r}"
+            )
+    if current_block is not None:
+        blocks.append(current_block)
+
+    transactions: List[ParsedTransaction] = []
+    for block in blocks:
+        data_iso, descrizione, euro_val, comm_val, orig_val, valuta = _parse_cartabcc_lista_block(
+            block, source_name
+        )
+        _emit_cartabcc_lista_transactions(
+            data_iso=data_iso,
+            descrizione=descrizione,
+            euro_val=euro_val,
+            comm_val=comm_val,
+            orig_val=orig_val,
+            valuta=valuta,
+            source_name=source_name,
+            out=transactions,
+        )
+
+    total_calc = round(sum(tx.importo for tx in transactions), 2)
+    if total_calc == 0.0:
+        total_calc = 0.0
+
+    if totale_movimenti_pdf is not None:
+        balance_ok = total_calc == totale_movimenti_pdf
+    else:
+        balance_ok = len(transactions) > 0
+
+    period_start_iso: Optional[str] = (
+        f"{min(tx.data_iso for tx in transactions)[:7]}-01" if transactions else None
+    )
+
+    return StatementResult(
+        source_file=source_name,
+        provider="CartaBCC",
+        period_start_iso=period_start_iso,
+        initial_balance=None,
+        transactions=transactions,
+        balance_ok=balance_ok,
+        final_calc_balance=total_calc,
+        final_pdf_balance=totale_movimenti_pdf,
+    )
+
+
+def _parse_cartabcc_pages(pages_text: List[str], source_name: str) -> StatementResult:
+    upper = "\n".join(pages_text).upper()
+    if "LISTA MOVIMENTI" in upper and "SALDO PRECEDENTE A VS." not in upper:
+        return _parse_cartabcc_lista_movimenti(pages_text, source_name)
+    return _parse_cartabcc_estratto_conto(pages_text, source_name)
+
+
+def parse_cartabcc_pdf(pdf_path: Path) -> StatementResult:
+    pages_text = _read_pdf_pages(pdf_path)
+    return _parse_cartabcc_pages(pages_text, pdf_path.name)
+
+
 def parse_statement_pdf(pdf_path: Path) -> StatementResult:
     pages_text = _read_pdf_pages(pdf_path)
     full_text = "\n".join(pages_text)
@@ -777,6 +1374,8 @@ def parse_statement_pdf(pdf_path: Path) -> StatementResult:
         return _parse_tr_pages(pages_text, pdf_path.name)
     if provider == "Revolut":
         return _parse_revolut_pages(pages_text, pdf_path.name)
+    if provider == "CartaBCC":
+        return _parse_cartabcc_pages(pages_text, pdf_path.name)
     return _parse_bbva_pages(pages_text, pdf_path.name)
 
 

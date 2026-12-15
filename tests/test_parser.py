@@ -22,6 +22,8 @@ from statement_parser import (  # noqa: E402
     is_noise_line,
     load_version,
     parse_bbva_pdf,
+    parse_cartabcc_pdf,
+    parse_flexible_amount,
     parse_revolut_pdf,
     parse_statement_pdf,
     parse_tr_pdf,
@@ -71,11 +73,11 @@ def _make_mock_reader(pages_text: List[str]) -> MagicMock:
 
 
 class TestStatementParser(unittest.TestCase):
-    def test_version_is_0_5_0_and_fallback(self) -> None:
-        self.assertEqual(__version__, "0.5.0")
-        self.assertEqual((PROJECT_ROOT / "version.txt").read_text(encoding="utf-8").strip(), "0.5.0")
+    def test_version_is_0_6_0_and_fallback(self) -> None:
+        self.assertEqual(__version__, "0.6.0")
+        self.assertEqual((PROJECT_ROOT / "version.txt").read_text(encoding="utf-8").strip(), "0.6.0")
         with patch.object(statement_parser, "VERSION_FILE", PROJECT_ROOT / "missing_version.txt"):
-            self.assertEqual(load_version(), "0.5.0")
+            self.assertEqual(load_version(), "0.6.0")
 
     def test_detect_provider(self) -> None:
         self.assertEqual(detect_provider("BANCO BILBAO VIZCAYA ARGENTARIA\nEstratto conto trimestrale"), "BBVA")
@@ -83,6 +85,18 @@ class TestStatementParser(unittest.TestCase):
         self.assertEqual(
             detect_provider("Estratto conto personalizzato\nRevolut Bank UAB\nRiepilogo delle transazioni"),
             "Revolut",
+        )
+        self.assertEqual(
+            detect_provider("Situazione contabile in euro\nSALDO PRECEDENTE A VS. DEBITO 114,00\nNumia S.p.A."),
+            "CartaBCC",
+        )
+        self.assertEqual(
+            detect_provider(
+                "ENRICO MARTINI\n528287******7667\nLista Movimenti\n"
+                "21/02/2026\n06:52:43 -20.00Revolut**8570* Dublin IRL23/02/2026 EUR-20.00 0.00\n"
+                "Totale Movimenti EUR-20.00"
+            ),
+            "CartaBCC",
         )
         # Un bonifico verso Revolut dentro un estratto BBVA non deve cambiare il provider
         self.assertEqual(
@@ -390,6 +404,242 @@ class TestStatementParser(unittest.TestCase):
         finally:
             tmp_path2.unlink(missing_ok=True)
 
+    def test_parse_flexible_amount_italian_and_anglo(self) -> None:
+        self.assertEqual(parse_flexible_amount("1.976,04"), 1976.04)
+        self.assertEqual(parse_flexible_amount("-114,00"), -114.00)
+        self.assertEqual(parse_flexible_amount("1,976.04"), 1976.04)
+        self.assertEqual(parse_flexible_amount("-27.99"), -27.99)
+        self.assertEqual(parse_flexible_amount("EUR-478.36"), -478.36)
+        self.assertEqual(parse_flexible_amount("-0.00"), 0.0)
+
+    def test_parse_cartabcc_estratto_conto_format(self) -> None:
+        page1_text = "\n".join(
+            [
+                "Situazione contabile in euro",
+                "DATA ACQUISTO DATA REGISTR. DESCRIZIONE DELLE OPERAZIONI IMPORTO IN EURO",
+                "SALDO PRECEDENTE A VS. DEBITO 114,00",
+                "25/12/2025 29/12/2025 ADDEBITO IN C/C -114,00",
+                "Carta N. 5282 **** **** 7667",
+                "01/01/2026 05/01/2026 PRODOTTI SERVIZI WINDT",
+                "MILANO ITA 8,98",
+                "08/01/2026 09/01/2026 WORLDPAY PAGOPA AMSTERDAM ITA 208,26",
+                "10/01/2026 12/01/2026 PARADOX BUCHAREST 46,36 USD 39,10",
+                "Commissioni, spese e piani rateali",
+                "28/01/2026 28/01/2026 IMPOSTA DI BOLLO 2,00",
+                "SALDO ATTUALE A VS. DEBITO 258,34",
+                "RIEPILOGO OPERAZIONI Saldo iniziale: 114,00",
+                "Transazioni a debito:",
+                ".",
+                "258,34",
+                "(numero: 4).",
+                "Transazioni a credito:",
+                ".",
+                "114,00",
+                "(numero: 1).",
+                "Saldo finale: 258,34",
+                "Data Estratto Conto:",
+                "28/01/2026",
+                "Numia S.p.A.",
+            ]
+        )
+        mock_reader = _make_mock_reader([page1_text])
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+
+        try:
+            with patch.object(statement_parser, "PdfReader", return_value=mock_reader):
+                res = parse_statement_pdf(tmp_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        self.assertEqual(res.provider, "CartaBCC")
+        self.assertTrue(res.balance_ok)
+        self.assertEqual(res.period_start_iso, "2026-01-01")
+        self.assertEqual(res.initial_balance, -114.00)
+        self.assertEqual(res.final_calc_balance, -258.34)
+        self.assertEqual(res.final_pdf_balance, -258.34)
+        self.assertEqual(len(res.transactions), 5)
+        self.assertFalse(any("SALDO" in tx.descrizione.upper() for tx in res.transactions))
+        self.assertEqual(res.transactions[0].data_iso, "2025-12-25")
+        self.assertEqual(res.transactions[0].importo, 114.00)
+        self.assertEqual(res.transactions[0].descrizione, "ADDEBITO IN C/C")
+        self.assertEqual(res.transactions[1].importo, -8.98)
+        self.assertEqual(res.transactions[1].descrizione, "PRODOTTI SERVIZI WINDT MILANO ITA")
+        self.assertEqual(res.transactions[3].importo, -39.10)
+        self.assertEqual(res.transactions[3].descrizione, "PARADOX BUCHAREST (USD 46.36)")
+        self.assertEqual(res.transactions[4].importo, -2.00)
+        self.assertEqual(res.transactions[4].descrizione, "IMPOSTA DI BOLLO")
+
+    def test_parse_cartabcc_lista_movimenti_multipage_fx_refund_bollo_and_auth_ignored(self) -> None:
+        page1_text = "\n".join(
+            [
+                "ENRICO MARTINI",
+                "528287******7667",
+                "Credit MC",
+                "2,000.00 EUR",
+                "EUR1,964.02",
+                "Servizio Clienti 24 ore su 24 - 7 giorni su 7",
+                "06.80.80.800dall'Italia dall'Estero +39 06.80.80.800",
+                "Lista Movimenti",
+                "Descrizione operazioni",
+                "28/05/2026",
+                "00:00:00 0.00IMPOSTA DI BOLLO28/05/2026 EUR0.00 -2.00",
+                "21/05/2026",
+                "07:14:53 -72.62SELF DISTR. S.LLE BRAG LORIA ITA 22/05/2026 EUR-72.62 -0.62",
+                "16/05/2026",
+                "18:11:04 -88.00CHAT.VERSAILLES VERSAILLES",
+                "CE FRA 17/05/2026 EUR-88.00 0.00",
+                "06/05/2026",
+                "10:30:15 94.30CATAWIKI AMSTERDAM NLD08/05/2026 EUR94.30 0.00",
+                "Importo",
+                "EURO",
+                "Data",
+                "registrazioneData acquisto Importo originale ValutaCommissioni",
+                "Pag. 1 di 2",
+            ]
+        )
+        page2_text = "\n".join(
+            [
+                "02/05/2026",
+                "00:07:00 -7.99PRODOTTI SERVIZI WINDT",
+                "MILANO ITA 04/05/2026 EUR-7.99 0.00",
+                "01/05/2026",
+                "00:21:36 -9.13CLOUDFLARE SAN FRANCISCO CA 03/05/2026 USD10.46 -0.16",
+                "Totale Movimenti EUR-86.22",
+                "Lista Autorizzazioni",
+                "Descrizione operazioni CommissioniData registrazioneData acquisto Importo originale ValutaImporto EURO",
+                "30/05/2026",
+                "10:00:00 -15.00AUTORIZZAZIONE PENDENTE MILANO ITA 30/05/2026 EUR-15.00 0.00",
+                "-15.00 EURTotale Autorizzazioni",
+                "Pag. 2 di 2",
+            ]
+        )
+        mock_reader = _make_mock_reader([page1_text, page2_text])
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+
+        try:
+            with patch.object(statement_parser, "PdfReader", return_value=mock_reader):
+                res = parse_statement_pdf(tmp_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        self.assertEqual(res.provider, "CartaBCC")
+        self.assertTrue(res.balance_ok)
+        self.assertIsNone(res.initial_balance)
+        self.assertEqual(res.final_calc_balance, -86.22)
+        self.assertEqual(res.final_pdf_balance, -86.22)
+        # 6 righe di cui 2 con commissioni => 8 transazioni; autorizzazione ignorata
+        self.assertEqual(len(res.transactions), 8)
+        self.assertFalse(any("AUTORIZZAZIONE PENDENTE" in tx.descrizione for tx in res.transactions))
+
+        # Imposta di bollo: Importo EURO=0.00, Commissioni=-2.00 -> singola voce -2.00
+        self.assertEqual(res.transactions[0].data_iso, "2026-05-28")
+        self.assertEqual(res.transactions[0].importo, -2.00)
+        self.assertEqual(res.transactions[0].descrizione, "IMPOSTA DI BOLLO")
+
+        # Distributore con commissione separata
+        self.assertEqual(res.transactions[1].importo, -72.62)
+        self.assertEqual(res.transactions[1].descrizione, "SELF DISTR. S.LLE BRAG LORIA ITA")
+        self.assertEqual(res.transactions[2].importo, -0.62)
+        self.assertEqual(res.transactions[2].descrizione, "Commissioni SELF DISTR. S.LLE BRAG LORIA ITA")
+
+        # Descrizione multilinea
+        self.assertEqual(res.transactions[3].descrizione, "CHAT.VERSAILLES VERSAILLES CE FRA")
+        self.assertEqual(res.transactions[3].importo, -88.00)
+
+        # Rimborso positivo
+        self.assertEqual(res.transactions[4].importo, 94.30)
+        self.assertEqual(res.transactions[4].descrizione, "CATAWIKI AMSTERDAM NLD")
+
+        # WINDT multilinea su pagina 2
+        self.assertEqual(res.transactions[5].descrizione, "PRODOTTI SERVIZI WINDT MILANO ITA")
+        self.assertEqual(res.transactions[5].importo, -7.99)
+
+        # Operazione USD + commissione separata
+        self.assertEqual(res.transactions[6].importo, -9.13)
+        self.assertEqual(res.transactions[6].descrizione, "CLOUDFLARE SAN FRANCISCO CA (USD 10.46)")
+        self.assertEqual(res.transactions[7].importo, -0.16)
+        self.assertEqual(res.transactions[7].descrizione, "Commissioni CLOUDFLARE SAN FRANCISCO CA (USD 10.46)")
+
+    def test_parse_cartabcc_lista_movimenti_layout_compacted_and_italian_amounts(self) -> None:
+        page_text = "\n".join(
+            [
+                "ENRICO MARTINI",
+                "528287******7667",
+                "Lista Movimenti",
+                "Data acquisto Data registrazione Descrizione operazioni Importo originale Importo EURO Commissioni Valuta",
+                "28/04/2026 28/04/2026 IMPOSTA DI BOLLO 0,00 0,00 -2,00 EUR",
+                "00:00:00",
+                "16/04/2026 17/04/2026 CHAT.VERSAILLES VERSAILLES -88.00 -88.00 0.00 EUR",
+                "18:11:04 CE FRA",
+                "02/04/2026 04:05:00 -1.976,04ACQUISTO TEST MILANO ITA 03/04/2026 EUR-1.976,04 0,00 01/04/2026 06:33:00 -7.99PRODOTTI SERVIZI WINDT MILANO ITA 03/04/2026 EUR-7.99 0.00",
+                "Totale Movimenti EUR-2,074.03",
+                "Lista Autorizzazioni",
+            ]
+        )
+        mock_reader = _make_mock_reader([page_text])
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+
+        try:
+            with patch.object(statement_parser, "PdfReader", return_value=mock_reader):
+                res = parse_cartabcc_pdf(tmp_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        self.assertEqual(res.provider, "CartaBCC")
+        self.assertTrue(res.balance_ok)
+        self.assertEqual(len(res.transactions), 4)
+        self.assertEqual(res.transactions[0].importo, -2.00)
+        self.assertEqual(res.transactions[1].descrizione, "CHAT.VERSAILLES VERSAILLES CE FRA")
+        self.assertEqual(res.transactions[1].importo, -88.00)
+        self.assertEqual(res.transactions[2].importo, -1976.04)
+        self.assertEqual(res.transactions[3].importo, -7.99)
+
+    def test_parse_cartabcc_detects_total_mismatch_and_unparsed_line(self) -> None:
+        mismatch_text = "\n".join(
+            [
+                "528287******7667",
+                "Lista Movimenti",
+                "28/04/2026",
+                "00:00:00 0.00IMPOSTA DI BOLLO28/04/2026 EUR0.00 -2.00",
+                "Totale Movimenti EUR-10.00",
+            ]
+        )
+        mock_reader = _make_mock_reader([mismatch_text])
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+
+        try:
+            with patch.object(statement_parser, "PdfReader", return_value=mock_reader):
+                res = parse_cartabcc_pdf(tmp_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        self.assertFalse(res.balance_ok)
+        self.assertEqual(res.final_calc_balance, -2.00)
+        self.assertEqual(res.final_pdf_balance, -10.00)
+
+        unparsed_text = "\n".join(
+            [
+                "528287******7667",
+                "Lista Movimenti",
+                "28/04/2026 RIGA_MALFORMATA_SENZA_IMPORTI",
+                "Totale Movimenti EUR0.00",
+            ]
+        )
+        mock_reader_bad = _make_mock_reader([unparsed_text])
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp2:
+            tmp_path2 = Path(tmp2.name)
+
+        try:
+            with patch.object(statement_parser, "PdfReader", return_value=mock_reader_bad):
+                with self.assertRaises(ValueError):
+                    parse_cartabcc_pdf(tmp_path2)
+        finally:
+            tmp_path2.unlink(missing_ok=True)
+
     def test_write_spicci_csv_merge_and_deduplication(self) -> None:
         bbva_res = StatementResult(
             source_file="bbva.pdf",
@@ -578,6 +828,15 @@ class TestStatementParser(unittest.TestCase):
         try:
             self.assertFalse(window.chk_initial_bal.isChecked())
             self.assertIn("Spicci", window.chk_initial_bal.toolTip())
+            self.assertIn("0.6.0", window.windowTitle())
+            self.assertIn("CartaBCC", window.input_conto.placeholderText())
+            with patch("main.QMessageBox.about") as mock_about:
+                window._show_about()
+                mock_about.assert_called_once()
+                about_text = mock_about.call_args[0][2]
+                self.assertIn("Versione: 0.6.0", about_text)
+                self.assertIn("Autore: Enrico Martini", about_text)
+                self.assertIn("CartaBCC", about_text)
         finally:
             window.close()
 
