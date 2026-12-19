@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import List, Optional
 
+from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QApplication,
@@ -29,12 +29,79 @@ from statement_parser import (
 )
 
 
+class ExportWorker(QThread):
+    log_line = pyqtSignal(str)
+    completed = pyqtSignal(int, list)
+    failed = pyqtSignal(str, str)
+
+    def __init__(
+        self,
+        pdf_paths: list[Path],
+        output_csv: Path,
+        account_name: str | None,
+        include_initial_balance: bool,
+        existing_csv: Path | None,
+        skip_duplicates: bool,
+    ) -> None:
+        super().__init__()
+        self.pdf_paths = list(pdf_paths)
+        self.output_csv = output_csv
+        self.account_name = account_name
+        self.include_initial_balance = include_initial_balance
+        self.existing_csv = existing_csv
+        self.skip_duplicates = skip_duplicates
+
+    def run(self) -> None:
+        results: list[StatementResult] = []
+        discrepancies: list[str] = []
+
+        for pdf_path in self.pdf_paths:
+            try:
+                res = parse_statement_pdf(pdf_path)
+                results.append(res)
+                if res.balance_ok:
+                    status = "OK"
+                    prefix = "[OK]"
+                else:
+                    detail = f"calc={res.final_calc_balance}"
+                    if res.final_pdf_balance is not None:
+                        detail += f", pdf={res.final_pdf_balance}"
+                    status = f"DISCREPANZA ({detail})"
+                    prefix = "[ATTENZIONE]"
+                    discrepancies.append(f"{pdf_path.name}: {status}")
+                self.log_line.emit(
+                    f"{prefix} [{res.provider}] {pdf_path.name}: {len(res.transactions)} movimenti | Saldo: {status}"
+                )
+                for warning in res.warnings:
+                    self.log_line.emit(f"  [AVVISO] {pdf_path.name}: {warning}")
+            except (FileNotFoundError, ValueError, RuntimeError) as exc:
+                self.log_line.emit(f"[ERRORE] {pdf_path.name}: {exc}")
+                self.failed.emit("Errore di parsing", f"{pdf_path.name}:\n{exc}")
+                return
+
+        try:
+            total_rows = write_spicci_csv(
+                results=results,
+                output_csv=self.output_csv,
+                account_name=self.account_name,
+                include_initial_balance=self.include_initial_balance,
+                existing_csv=self.existing_csv,
+                skip_duplicates=self.skip_duplicates,
+            )
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            self.failed.emit("Errore salvataggio", f"Impossibile elaborare o scrivere il CSV:\n{exc}")
+            return
+
+        self.completed.emit(total_rows, discrepancies)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"PDF → Spicci CSV (v{__version__})")
         self.resize(760, 560)
-        self.pdf_paths: List[Path] = []
+        self.pdf_paths: list[Path] = []
+        self._worker: ExportWorker | None = None
         self._build_menu()
         self._build_ui()
 
@@ -170,13 +237,15 @@ class MainWindow(QMainWindow):
         self.input_existing_csv.clear()
 
     def _export_csv(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
         if not self.pdf_paths:
             QMessageBox.warning(self, "Attenzione", "Aggiungi almeno un file PDF prima di esportare.")
             return
 
         existing_raw = self.input_existing_csv.text().strip()
-        existing_csv: Optional[Path] = Path(existing_raw) if existing_raw else None
-        forced_account: Optional[str] = self.input_conto.text().strip() or None
+        existing_csv: Path | None = Path(existing_raw) if existing_raw else None
+        forced_account: str | None = self.input_conto.text().strip() or None
 
         default_out = str(existing_csv) if existing_csv is not None else "spicci_unificato.csv"
         out_file, _ = QFileDialog.getSaveFileName(
@@ -186,47 +255,36 @@ class MainWindow(QMainWindow):
             return
 
         self.log_box.clear()
-        results: List[StatementResult] = []
-        discrepancies: List[str] = []
-        for pdf_path in self.pdf_paths:
-            try:
-                res = parse_statement_pdf(pdf_path)
-                results.append(res)
-                if res.balance_ok:
-                    status = "OK"
-                    prefix = "[OK]"
-                else:
-                    detail = f"calc={res.final_calc_balance}"
-                    if res.final_pdf_balance is not None:
-                        detail += f", pdf={res.final_pdf_balance}"
-                    status = f"DISCREPANZA ({detail})"
-                    prefix = "[ATTENZIONE]"
-                    discrepancies.append(f"{pdf_path.name}: {status}")
-                self.log_box.append(
-                    f"{prefix} [{res.provider}] {pdf_path.name}: {len(res.transactions)} movimenti | Saldo: {status}"
-                )
-            except (FileNotFoundError, ValueError, RuntimeError) as exc:
-                self.log_box.append(f"[ERRORE] {pdf_path.name}: {exc}")
-                QMessageBox.critical(self, "Errore di parsing", f"{pdf_path.name}:\n{exc}")
-                return
+        self.btn_export.setEnabled(False)
+        worker = ExportWorker(
+            pdf_paths=self.pdf_paths,
+            output_csv=Path(out_file),
+            account_name=forced_account,
+            include_initial_balance=self.chk_initial_bal.isChecked(),
+            existing_csv=existing_csv,
+            skip_duplicates=self.chk_skip_duplicates.isChecked(),
+        )
+        worker.log_line.connect(self.log_box.append)
+        worker.completed.connect(self._on_export_completed)
+        worker.failed.connect(self._on_export_failed)
+        worker.finished.connect(self._on_worker_finished)
+        self._worker = worker
+        worker.start()
 
-        try:
-            total_rows = write_spicci_csv(
-                results=results,
-                output_csv=Path(out_file),
-                account_name=forced_account,
-                include_initial_balance=self.chk_initial_bal.isChecked(),
-                existing_csv=existing_csv,
-                skip_duplicates=self.chk_skip_duplicates.isChecked(),
-            )
-            msg = f"Esportazione completata con successo.\nRighe totali scritte: {total_rows}"
-            if discrepancies:
-                msg += "\n\nAttenzione — rilevate discrepanze di saldo in:\n- " + "\n- ".join(discrepancies)
-                QMessageBox.warning(self, "Completato con discrepanze", msg)
-            else:
-                QMessageBox.information(self, "Completato", msg)
-        except (FileNotFoundError, ValueError, OSError) as exc:
-            QMessageBox.critical(self, "Errore salvataggio", f"Impossibile elaborare o scrivere il CSV:\n{exc}")
+    def _on_export_completed(self, total_rows: int, discrepancies: list[str]) -> None:
+        msg = f"Esportazione completata con successo.\nRighe totali scritte: {total_rows}"
+        if discrepancies:
+            msg += "\n\nAttenzione — rilevate discrepanze di saldo in:\n- " + "\n- ".join(discrepancies)
+            QMessageBox.warning(self, "Completato con discrepanze", msg)
+        else:
+            QMessageBox.information(self, "Completato", msg)
+
+    def _on_export_failed(self, title: str, message: str) -> None:
+        QMessageBox.critical(self, title, message)
+
+    def _on_worker_finished(self) -> None:
+        self.btn_export.setEnabled(True)
+        self._worker = None
 
     def _show_guide(self) -> None:
         QMessageBox.information(

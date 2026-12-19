@@ -6,7 +6,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import List
 from unittest.mock import MagicMock, patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +20,7 @@ from statement_parser import (  # noqa: E402
     detect_provider,
     is_noise_line,
     load_version,
+    normalize_csv_amount,
     parse_bbva_pdf,
     parse_cartabcc_pdf,
     parse_flexible_amount,
@@ -31,7 +31,7 @@ from statement_parser import (  # noqa: E402
 )
 
 
-def find_pdf_files(folder: Path) -> List[Path]:
+def find_pdf_files(folder: Path) -> list[Path]:
     if not folder.is_dir():
         return []
     return sorted(folder.glob("*.pdf"))
@@ -61,7 +61,7 @@ def verify_pdf_folder(folder: Path) -> int:
     return 0 if all_ok else 1
 
 
-def _make_mock_reader(pages_text: List[str]) -> MagicMock:
+def _make_mock_reader(pages_text: list[str]) -> MagicMock:
     mock_pages = []
     for text in pages_text:
         page = MagicMock()
@@ -782,7 +782,7 @@ class TestStatementParser(unittest.TestCase):
             )
         ]
 
-        results: List[StatementResult] = []
+        results: list[StatementResult] = []
         with tempfile.TemporaryDirectory() as tmp_dir:
             for idx, pages in enumerate((bbva_pages, tr_pages, rev_pages)):
                 pdf_path = Path(tmp_dir) / f"stmt_{idx}.pdf"
@@ -820,6 +820,7 @@ class TestStatementParser(unittest.TestCase):
     def test_gui_initial_balance_checkbox_disabled_by_default(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
+
         from main import MainWindow
 
         app = QApplication.instance() or QApplication([])
@@ -840,6 +841,134 @@ class TestStatementParser(unittest.TestCase):
         finally:
             window.close()
 
+    def test_normalize_csv_amount_anglo_thousands(self) -> None:
+        self.assertEqual(normalize_csv_amount("1,976.04"), "1976.04")
+        self.assertEqual(normalize_csv_amount("1.976,04"), "1976.04")
+        self.assertEqual(normalize_csv_amount("-1,234.56"), "-1234.56")
+        self.assertEqual(normalize_csv_amount("EUR-0.00"), "0.00")
+
+    def test_detect_provider_rejects_bbva_mention_in_unknown_pdf(self) -> None:
+        with self.assertRaises(ValueError):
+            detect_provider("Banca Generica S.p.A.\n10/11 Bonifico verso conto BBVA -50,00")
+
+    def test_bbva_negative_balance_missing_init_and_desc_prefixes(self) -> None:
+        page_text = "\n".join(
+            [
+                "Estratto conto trimestrale",
+                "Periodo di riferimento 01/01/2026 - 31/03/2026",
+                "Saldo inizio trimestre: -10,00 EUR",
+                "Data contabile valuta Causale Importo (EUR) Saldo (EUR)",
+                "05/01 05/01 Addebito",
+                "Data operazione 04/01 -40,00 -50,00",
+                "Saldo fine trimestre: -50,00 EUR",
+            ]
+        )
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        try:
+            with patch.object(statement_parser, "PdfReader", return_value=_make_mock_reader([page_text])):
+                res = parse_bbva_pdf(tmp_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        self.assertTrue(res.balance_ok)
+        self.assertEqual(res.initial_balance, -10.00)
+        self.assertEqual(res.final_calc_balance, -50.00)
+        self.assertEqual(res.transactions[0].descrizione, "Addebito Data operazione 04/01")
+
+        # Senza saldo iniziale, balance_ok deve essere False con warning
+        no_init_text = page_text.replace("Saldo inizio trimestre: -10,00 EUR\n", "")
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp2:
+            tmp_path2 = Path(tmp2.name)
+        try:
+            with patch.object(statement_parser, "PdfReader", return_value=_make_mock_reader([no_init_text])):
+                res2 = parse_bbva_pdf(tmp_path2)
+        finally:
+            tmp_path2.unlink(missing_ok=True)
+
+        self.assertFalse(res2.balance_ok)
+        self.assertTrue(any("Saldo iniziale" in w for w in res2.warnings))
+
+    def test_revolut_totale_in_description_and_nonzero_fee_warning(self) -> None:
+        pages = [
+            "\n".join(
+                [
+                    "Estratto conto personalizzato",
+                    "1 dic 2026 - 6 dic 2026",
+                    "Revolut Bank UAB",
+                    "Saldo di apertura 100,00€",
+                    "Saldo di chiusura 80,00€",
+                    "Riepilogo delle transazioni",
+                    "1 dic 2026 Pagamento",
+                    "Totale energia -10,00€ 90,00€ 0,00€ 0,00€ 1,50€",
+                    "2 dic 2026 Caffe -10,00€ 80,00€ 0,00€ 0,00€ 0,00€",
+                    "Totale -20,00€ 0,00€ 0,00€ 1,50€",
+                ]
+            )
+        ]
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        try:
+            with patch.object(statement_parser, "PdfReader", return_value=_make_mock_reader(pages)):
+                res = parse_revolut_pdf(tmp_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        self.assertTrue(res.balance_ok)
+        self.assertEqual(len(res.transactions), 2)
+        self.assertIn("Totale energia", res.transactions[0].descrizione)
+        self.assertTrue(any("imposte/costi" in w for w in res.warnings))
+
+    def test_dedup_preserves_legit_same_day_duplicates_and_separates_accounts(self) -> None:
+        bbva_res = StatementResult(
+            source_file="bbva.pdf",
+            provider="BBVA",
+            period_start_iso="2026-05-01",
+            initial_balance=100.00,
+            transactions=[
+                statement_parser.ParsedTransaction("2026-05-28", -2.00, 98.00, "IMPOSTA DI BOLLO", "bbva.pdf"),
+                statement_parser.ParsedTransaction("2026-05-28", -2.00, 96.00, "IMPOSTA DI BOLLO", "bbva.pdf"),
+            ],
+            balance_ok=True,
+            final_calc_balance=96.00,
+        )
+        bcc_res = StatementResult(
+            source_file="bcc.pdf",
+            provider="CartaBCC",
+            period_start_iso="2026-05-01",
+            initial_balance=None,
+            transactions=[
+                statement_parser.ParsedTransaction("2026-05-28", -2.00, 0.0, "IMPOSTA DI BOLLO", "bcc.pdf"),
+            ],
+            balance_ok=True,
+            final_calc_balance=-2.00,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            csv_path = Path(tmp_dir) / "spicci.csv"
+            # Prima importazione: 2 duplicati legittimi su BBVA + 1 su CartaBCC = 3 righe
+            count1 = write_spicci_csv(results=[bbva_res, bcc_res], output_csv=csv_path, skip_duplicates=True)
+            self.assertEqual(count1, 3)
+
+            # Seconda importazione sovrascrivendo lo stesso file (atomic write + dedup): ancora 3 righe
+            count2 = write_spicci_csv(
+                results=[bbva_res, bcc_res],
+                output_csv=csv_path,
+                existing_csv=csv_path,
+                skip_duplicates=True,
+            )
+            self.assertEqual(count2, 3)
+
+    def test_empty_or_scanned_pdf_raises_clear_error(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        try:
+            with patch.object(statement_parser, "PdfReader", return_value=_make_mock_reader(["   ", ""])):
+                with self.assertRaisesRegex(ValueError, "scansionato"):
+                    parse_statement_pdf(tmp_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
     def test_pdfs_in_folder(self) -> None:
         env_dir = os.environ.get("PDF_TEST_DIR") or os.environ.get("BBVA_PDF_DIR")
         candidates = (
@@ -847,7 +976,7 @@ class TestStatementParser(unittest.TestCase):
             if env_dir
             else [PROJECT_ROOT, PROJECT_ROOT / "pdfs", PROJECT_ROOT / "Sonia"]
         )
-        pdf_files: List[Path] = []
+        pdf_files: list[Path] = []
         for folder in candidates:
             pdf_files.extend(find_pdf_files(folder))
 
